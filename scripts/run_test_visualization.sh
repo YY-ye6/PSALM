@@ -20,7 +20,7 @@ echo "输出目录: ${OUTPUT_DIR}"
 echo "========================================"
 echo ""
 
-python vis/visualize_test_samples.py \
+python vis/tools/visualize_test_samples.py \
     --checkpoint "${CHECKPOINT}" \
     --image_folder ./datasets/coco/train2017 \
     --output_dir "${OUTPUT_DIR}"

@@ -27,7 +27,7 @@ mkdir -p logs
 
 # 使用DeepSpeed启动训练
 deepspeed --master_port=24999 psalm/train/train.py \
-    --deepspeed ./scripts/zero2_config.json \
+    --deepspeed ./config/zero2_config.json \
     --model_name_or_path "./PSALM_model" \
     --version "llava_phi" \
     --ref_coco_path "./datasets/PSALM_data/refcoco/refcoco_train.json" \

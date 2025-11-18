@@ -34,7 +34,7 @@ if [ ! -d "${CHECKPOINT_PATH}" ]; then
 fi
 
 # 运行快速验证
-python vis/visualize_refcoco_results.py \
+python vis/tools/visualize_refcoco_results.py \
     --checkpoint "${CHECKPOINT_PATH}" \
     --json_path "./datasets/PSALM_data/refcoco/refcoco_val.json" \
     --image_folder "./datasets/coco/train2017" \

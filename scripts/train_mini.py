@@ -7,7 +7,7 @@ os.environ["DISABLE_ADDMM_CUDA_LT"] = "1"
 # ✅ 2. 构建 DeepSpeed 命令
 cmd = [
     "deepspeed", "psalm/train/train.py",
-    "--deepspeed", "./scripts/zero2.json",
+    "--deepspeed", "./config/zero2.json",
     "--model_name_or_path", "./PSALM_model",
     "--version", "llava_phi",
     "--region_json_path", "./datasets/mini_coco/annotations/mini_interactive.json",
