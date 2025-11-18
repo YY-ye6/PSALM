@@ -20,7 +20,7 @@ export PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128
 
 # 使用DeepSpeed配置文件
 deepspeed --master_port=24999 psalm/train/train.py \
-    --deepspeed ./config/zero2_config.json \
+    --deepspeed ./scripts/zero2_config.json \
     --model_name_or_path "./PSALM_model" \
     --version "llava_phi" \
     --region_json_path "./datasets/PSALM_data/coco_interactive_train_psalm.json" \

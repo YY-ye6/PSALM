@@ -41,7 +41,7 @@ if [ ! -d "${CHECKPOINT_PATH}" ]; then
 fi
 
 # 运行可视化
-python vis/tools/quick_visualize.py \
+python vis/quick_visualize.py \
     --checkpoint "${CHECKPOINT_PATH}" \
     --json_path "./datasets/PSALM_data/refcoco/refcoco_val.json" \
     --image_folder "./datasets/coco/train2017" \

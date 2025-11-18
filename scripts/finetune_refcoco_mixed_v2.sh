@@ -33,7 +33,7 @@ echo "======================================================================"
 
 # 使用DeepSpeed启动微调
 deepspeed --master_port=25999 psalm/train/train.py \
-    --deepspeed ./config/zero2_config.json \
+    --deepspeed ./scripts/zero2_config.json \
     --model_name_or_path "./checkpoint/PSALM_refcoco/checkpoint-70000" \
     --version "llava_phi" \
     --ref_coco_path "./datasets/PSALM_data/refcoco/refcoco_train.json" \
