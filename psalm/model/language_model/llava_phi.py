@@ -1334,23 +1334,56 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
             refer_embedding_indices=None,
             is_thing_list=None
     ):
+        """
+        对输入文本和图像进行推理，输出分割任务的结构化结果。如可用于Referring Segmentation/Panoptic/Instance/Semantic/Region分割评测。
+
+        Args:
+            input_ids: 多模态输入的token id (torch.LongTensor)
+            attention_mask: token的mask (torch.Tensor)
+            past_key_values: 可选，transformer缓存
+            inputs_embeds: 可选，输入embedding
+            labels: 可选，监督标签
+            use_cache: 可选，是否使用缓存
+            output_attentions: 可选，是否返回注意力
+            output_hidden_states: 可选，是否返回隐藏态
+            images: batch图像 (torch.FloatTensor)
+            return_dict: 是否返回字典结构
+            seg_info: 每张图的分割信息（含Meta/GT等）
+            class_name_ids: 可选，类别名称id
+            class_name_embedding_indices: 可选，类别名称embedding所在token索引
+            cls_indices: 可选，类别token的索引
+            token_refer_id: 指代token的id
+            refer_embedding_indices: 可选，指代token embedding所在索引
+            is_thing_list: 可选，区分thing/stuff类别（用于panoptic）
+        Returns:
+            processed_results: List[dict]，每张图片的分割结果（如“sem_seg”、“instances”、“panoptic_seg”...）
+        """
+
+        # 若进行全景分割，需要传入is_thing_list（区分thing/stuff类别）
         if self.panoptic_on:
             assert is_thing_list is not None, 'is_thing_list need to be given'
             self.is_thing_list = is_thing_list
+
+        # 设置输出配置参数
         output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
         output_hidden_states = (
             output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
         )
         return_dict = return_dict if return_dict is not None else self.config.use_return_dict
 
+        # 若输入为Region分割任务，收集每张图的实例GT
         if (input_ids == REGION_TOKEN_INDEX).sum() != 0:
             instances = [i['instances'] for i in seg_info]
         else:
             instances = None
-        input_ids, attention_mask, past_key_values, inputs_embeds, labels, seg_query_mask, class_name_embedding_indices, region_embedding_masks, refer_embedding_indices = self.prepare_inputs_labels_for_multimodal(
-            input_ids, attention_mask, past_key_values, labels, images, class_name_embedding_indices,
-            class_name_ids, cls_indices, instances, token_refer_id, refer_embedding_indices)
 
+        # 调用数据适配与处理逻辑，将输入转为多模态推理所需格式
+        input_ids, attention_mask, past_key_values, inputs_embeds, labels, seg_query_mask, \
+            class_name_embedding_indices, region_embedding_masks, refer_embedding_indices = self.prepare_inputs_labels_for_multimodal(
+                input_ids, attention_mask, past_key_values, labels, images, class_name_embedding_indices,
+                class_name_ids, cls_indices, instances, token_refer_id, refer_embedding_indices)
+
+        # Step 1: Transformer主干/语言模型编码
         outputs = self.model(
             input_ids=input_ids,
             attention_mask=attention_mask,
@@ -1362,40 +1395,51 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
             return_dict=return_dict
         )
 
+        # 获取隐藏状态，用于生成后续分割token queries
         hidden_states = outputs.last_hidden_state
-        seg_query = self.get_seg_query(hidden_states, seg_query_mask)
-        seg_query = self.seg_query_projector(seg_query)
+        seg_query = self.get_seg_query(hidden_states, seg_query_mask)       # (N, D)
+        seg_query = self.seg_query_projector(seg_query)                    # query向量投影到指定维度
 
+        # Step 2: 视觉特征提取
         image_features = self.get_vision_tower_feature(images)
         mask_features, transformer_encoder_features, multi_scale_features = self.pixel_decoder.forward_features(
-            image_features)
+            image_features
+        )
 
+        # Step 3: 获取指代token嵌入（如果有）
         if refer_embedding_indices is not None:
             SEG_embedding = self.get_SEG_embedding(hidden_states, refer_embedding_indices)
             SEG_embedding = self.SEG_token_projector(SEG_embedding)
         else:
             SEG_embedding = None
 
+        # Step 4: 获取类别token嵌入（如果有）
         if class_name_embedding_indices is not None:
             class_name_embedding = self.get_class_name_embedding(hidden_states, class_name_embedding_indices)
             class_name_embedding = self.class_name_projector(class_name_embedding)
         else:
             class_name_embedding = None
 
+        # Step 5: 获取region嵌入（如果有）
         if region_embedding_masks is not None:
             region_embedding_list = self.get_region_embedding(hidden_states, region_embedding_masks)
-            region_embedding_list = [self.region_projector(region_embedding) for region_embedding in
-                                     region_embedding_list]
+            region_embedding_list = [self.region_projector(region_embedding) for region_embedding in region_embedding_list]
         else:
             region_embedding_list = None
 
-        mask_outputs = self.predictor(multi_scale_features, mask_features, None, seg_query, SEG_embedding,
-                                      class_name_embedding, region_embedding_list)
+        # Step 6: 面向下游分割器进行目标掩码与类别预测
+        mask_outputs = self.predictor(
+            multi_scale_features, mask_features, None, seg_query, SEG_embedding,
+            class_name_embedding, region_embedding_list
+        )
 
-        SEG_cls_results = mask_outputs['pred_SEG_logits']
-        class_name_cls_results = mask_outputs['pred_class_name_logits']
-        mask_pred_results = mask_outputs["pred_masks"]
-        region_cls_results = mask_outputs['pred_region_logits']
+        # 分别取出各项输出
+        SEG_cls_results = mask_outputs['pred_SEG_logits']                  # 指代类别分类logits
+        class_name_cls_results = mask_outputs['pred_class_name_logits']    # 类别名称分类logits
+        mask_pred_results = mask_outputs["pred_masks"]                     # 分割掩码预测
+        region_cls_results = mask_outputs['pred_region_logits']            # region分类logits
+
+        # 图像打包规整（适配分辨率等）
         images = [x for x in images]
         images = ImageList.from_tensors(images, self.size_divisibility)
         mask_pred_results = F.interpolate(
@@ -1404,15 +1448,22 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
             mode="bilinear",
             align_corners=False,
         )
-        del mask_outputs
+        del mask_outputs  # 释放显存
+
+        # Step 7: 针对每个batch元素做后处理
         processed_results = []
+
+        # 防止为None时后续for循环报错
         if SEG_cls_results is None:
             SEG_cls_results = [None]
         if class_name_cls_results is None:
             class_name_cls_results = [None]
+
+        # 遍历每个样本进行后处理（如shape还原、语义推理等）
         for _seg_info, SEG_cls_result, class_name_cls_result, mask_pred_result, input_per_image, image_size in zip(
                 seg_info, SEG_cls_results, class_name_cls_results, mask_pred_results, seg_info, images.image_sizes
         ):
+            # 获取原始尺寸（除去padding区域）
             height = input_per_image.get("height", image_size[0])
             width = input_per_image.get("width", image_size[1])
             padding_mask = input_per_image.get("padding_mask")
@@ -1422,7 +1473,8 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
             original_height = max_y - min_y + 1
             original_width = max_x - min_x + 1
             processed_results.append({})
-            # gt = _seg_info['instances'].gt_masks
+
+            # 是否裁切/还原分割掩码尺寸
             if self.sem_seg_postprocess_before_inference:
                 mask_pred_result = retry_if_cuda_oom(sem_seg_postprocess)(
                     mask_pred_result, [original_height, original_width], height, width
@@ -1430,45 +1482,52 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
                 if SEG_cls_result is not None:
                     SEG_cls_result = SEG_cls_result.to(mask_pred_result)
 
+            # 语义分割（Semantic Segmentation）
             if self.semantic_on:
-                semantic_r = retry_if_cuda_oom(self.class_name_semantic_inference)(None,
-                                                                                   class_name_cls_result.float(),
-                                                                                   mask_pred_result.float())
+                semantic_r = retry_if_cuda_oom(self.class_name_semantic_inference)(
+                    None, class_name_cls_result.float(), mask_pred_result.float()
+                )
                 if not self.sem_seg_postprocess_before_inference:
                     semantic_r = retry_if_cuda_oom(sem_seg_postprocess)(
-                    semantic_r, [original_height, original_width], height, width
-                )
+                        semantic_r, [original_height, original_width], height, width
+                    )
                 processed_results[-1]["sem_seg"] = semantic_r
 
+            # 实例分割（Instance Segmentation）
             if self.instance_on:
-                instance_r = retry_if_cuda_oom(self.class_name_instance_inference)(None,
-                                                                                   class_name_cls_result.float(),
-                                                                                   mask_pred_result.float())
+                instance_r = retry_if_cuda_oom(self.class_name_instance_inference)(
+                    None, class_name_cls_result.float(), mask_pred_result.float()
+                )
                 processed_results[-1]["instances"] = instance_r
+
+            # 全景分割（Panoptic Segmentation）
             if self.panoptic_on:
-                panoptic_r = retry_if_cuda_oom(self.class_name_panoptic_inference)(None,
-                                                                                   class_name_cls_result.float(),
-                                                                                   mask_pred_result.float())
+                panoptic_r = retry_if_cuda_oom(self.class_name_panoptic_inference)(
+                    None, class_name_cls_result.float(), mask_pred_result.float()
+                )
                 processed_results[-1]["panoptic_seg"] = panoptic_r
+
+            # 指代表达分割（Referring Segmentation）
             if self.referring_on:
-                instance_r = retry_if_cuda_oom(self.SEG_instance_inference)(SEG_cls_result.float(),
-                                                                            mask_pred_result.float())
+                instance_r = retry_if_cuda_oom(self.SEG_instance_inference)(
+                    SEG_cls_result.float(), mask_pred_result.float()
+                )
                 processed_results[-1]["instances"] = instance_r
+
+            # 区域分割与region评测
             if self.region_on:
-                gt = _seg_info['instances'].gt_masks
+                gt = _seg_info['instances'].gt_masks               # GT掩码
                 gt_result = retry_if_cuda_oom(sem_seg_postprocess)(
                     gt, [original_height, original_width], height, width
                 )
                 region_cls_results = region_cls_results[0].to(mask_pred_result)
-                instance_r = retry_if_cuda_oom(self.region_inference)(region_cls_results.float(),
-                                                                            mask_pred_result.float())
+                instance_r = retry_if_cuda_oom(self.region_inference)(
+                    region_cls_results.float(), mask_pred_result.float()
+                )
                 processed_results[-1]["instances"] = instance_r
                 processed_results[-1]["gt"] = gt_result
 
-
-
-
-
+            # 每个batch只返回自身结果
             return processed_results
 
 

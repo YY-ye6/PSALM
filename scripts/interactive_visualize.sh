@@ -16,10 +16,10 @@ export CUDA_VISIBLE_DEVICES=1
 export PYTHONPATH="${PYTHONPATH}:/data/liuziye/PSALM"
 
 # 默认参数
-CHECKPOINT_NAME=${1:-"checkpoint-5000"}
+CHECKPOINT_NAME=${1:-"checkpoint-20000"}
 
 # 路径配置
-CHECKPOINT_PATH="./checkpoint/PSALM_teeth_referring/${CHECKPOINT_NAME}"
+CHECKPOINT_PATH="./checkpoint/PSALM_teeth_referring_fixed/${CHECKPOINT_NAME}"
 JSON_PATH="./datasets/teeth_refcoco/teeth_refcoco_val.json"
 IMAGE_FOLDER="/data/liuziye/tooth_datasets/2D/teeth-x-ray/COCO/val"
 MASK_CONFIG="./psalm/mask_config/maskformer2_swin_base_384_bs16_50ep.yaml"
