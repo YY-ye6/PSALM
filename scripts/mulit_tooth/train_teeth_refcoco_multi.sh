@@ -7,7 +7,7 @@
 #   - "upper teeth" / "上牙"（一组牙齿，target_count 可能为 8/16/更多）
 #
 # 用法（推荐 nohup 后台跑）：
-#   TEETH_IMAGE_FOLDER="/data/liuziye/tooth_datasets/2D/teeth-x-ray/COCO/train" \
+#   TEETH_IMAGE_FOLDER="/data/liuziye/tooth_datasets/2D/teeth-x-ray/teeth_coco" \
 #   nohup bash scripts/mulit_tooth/train_teeth_refcoco_multi.sh \
 #     > logs/train_teeth_refcoco_multi_$(date +%Y%m%d_%H%M%S).log 2>&1 &
 # 
@@ -41,15 +41,19 @@ OUTPUT_DIR="${OUTPUT_DIR:-./checkpoint/PSALM_teeth_refcoco_multi}"
 TEETH_IMAGE_FOLDER="${TEETH_IMAGE_FOLDER:-}"
 if [ -z "${TEETH_IMAGE_FOLDER}" ]; then
   echo "❌ 错误: 未设置 TEETH_IMAGE_FOLDER（牙齿 COCO 图像目录）"
-  echo "   例：TEETH_IMAGE_FOLDER=\"/data/liuziye/tooth_datasets/2D/teeth-x-ray/COCO/train\""
+  echo "   例：TEETH_IMAGE_FOLDER=\"/data/liuziye/tooth_datasets/2D/teeth-x-ray/teeth_coco\""
   exit 1
 fi
 if [ ! -d "${TEETH_IMAGE_FOLDER}" ]; then
   echo "❌ 错误: TEETH_IMAGE_FOLDER 不存在: ${TEETH_IMAGE_FOLDER}"
   exit 1
 fi
+if [ ! -d "${TEETH_IMAGE_FOLDER}/train" ]; then
+  echo "❌ 错误: 期望存在 ${TEETH_IMAGE_FOLDER}/train （包含训练图片）"
+  exit 1
+fi
 
-JSON_TRAIN="./datasets/teeth_refcoco_multi/teeth_refcoco_multi_train.json"
+JSON_TRAIN="./datasets/teeth_refcoco_multi_v2/teeth_refcoco_multi_train.json"
 if [ ! -f "${JSON_TRAIN}" ]; then
   echo "❌ 错误: 训练集 JSON 不存在: ${JSON_TRAIN}"
   exit 1
@@ -78,6 +82,7 @@ deepspeed --master_port="${MASTER_PORT}" psalm/train/train.py \
   --ref_coco_plus_path "${JSON_TRAIN}" \
   --ref_coco_g_path "${JSON_TRAIN}" \
   --refcoco_image_folder "${TEETH_IMAGE_FOLDER}" \
+  --refcoco_categories_json "${TEETH_IMAGE_FOLDER}/annotations/train.json" \
   --panoptic_json_path "./datasets/coco" \
   --region_json_path "./datasets/PSALM_data/coco_interactive_train_psalm.json" \
   --image_folder "./datasets/coco/train2017" \
@@ -119,4 +124,3 @@ echo "✅ 训练结束"
 echo "OUTPUT_DIR: ${OUTPUT_DIR}"
 echo "结束时间: $(date '+%Y-%m-%d %H:%M:%S')"
 echo "========================================"
-

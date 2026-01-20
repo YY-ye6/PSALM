@@ -105,6 +105,16 @@ class DataArguments:
     is_multimodal: bool = False             # 标记是否为多模态数据（图文）
     image_folder: Optional[str] = field(default=None)  # 统一图像根目录（部分数据集使用）
     refcoco_image_folder: Optional[str] = "/path/to/refer_seg/images/mscoco/images/train2014"  # RefCOCO 图像目录
+    refcoco_categories_json: Optional[str] = field(
+        default=None,
+        metadata={
+            "help": (
+                "Optional COCO-format json containing `categories` for RefCOCO-style datasets. "
+                "If provided (e.g. teeth_coco/annotations/train.json), the loader will build "
+                "category-id mapping from it instead of using the hard-coded COCO80 ids."
+            )
+        },
+    )
     image_first: bool = field(default=True)  # 构造样本时是否图像在前（影响拼接策略）
     seg_last: bool = field(default=True)     # 多任务时是否把分割任务放在批次切换的末尾
     instruction_version: str = 'v1'          # 指令数据版本

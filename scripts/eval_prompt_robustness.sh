@@ -21,14 +21,14 @@ TARGET_TOOTH=${2:-"tooth11"}
 
 # 数据集路径（测试集 .bak 版本）
 JSON_PATH="./datasets/teeth_refcoco/teeth_refcoco_test.json.bak"
-IMAGE_FOLDER="/data/liuziye/tooth_datasets/2D/teeth-x-ray/COCO/test"
+IMAGE_FOLDER="/data/liuziye/tooth_datasets/2D/teeth-x-ray/teeth_coco/test"
 MASK_CONFIG="./psalm/mask_config/maskformer2_swin_base_384_bs16_50ep.yaml"
-OUTPUT_DIR="./vis/output/prompt_robustness_test_tooth11"
+OUTPUT_DIR="./vis/output/prompt_robustness_test"
 
 # 设置GPU（按需改）
-export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-1}
 
-IMAGES=("31.jpg" "43.jpg")
+IMAGES=("16.jpg" "43.jpg")
 
 echo "=========================================="
 echo "PSALM Teeth 提示词鲁棒性评估（测试集可视化）"

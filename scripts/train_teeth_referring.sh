@@ -33,7 +33,8 @@ deepspeed --master_port=24999 psalm/train/train.py \
     --ref_coco_path "./datasets/teeth_refcoco/teeth_refcoco_train.json" \
     --ref_coco_plus_path "./datasets/teeth_refcoco/teeth_refcoco_train.json" \
     --ref_coco_g_path "./datasets/teeth_refcoco/teeth_refcoco_train.json" \
-    --refcoco_image_folder "/data/liuziye/tooth_datasets/2D/teeth-x-ray/COCO/train" \
+    --refcoco_image_folder "/data/liuziye/tooth_datasets/2D/teeth-x-ray/teeth_coco" \
+    --refcoco_categories_json "/data/liuziye/tooth_datasets/2D/teeth-x-ray/teeth_coco/annotations/train.json" \
     --panoptic_json_path "./datasets/coco" \
     --region_json_path "./datasets/PSALM_data/coco_interactive_train_psalm.json" \
     --image_folder "./datasets/coco/train2017" \
