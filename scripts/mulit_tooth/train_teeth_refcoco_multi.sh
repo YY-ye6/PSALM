@@ -10,7 +10,7 @@
 #   TEETH_IMAGE_FOLDER="/data/liuziye/tooth_datasets/2D/teeth-x-ray/teeth_coco" \
 #   nohup bash scripts/mulit_tooth/train_teeth_refcoco_multi.sh \
 #     > logs/train_teeth_refcoco_multi_$(date +%Y%m%d_%H%M%S).log 2>&1 &
-# 
+# CUDA_VISIBLE_DEVICES=3 MASTER_PORT=25001 OUTPUT_DIR=./checkpoint/teeth_multi_lr2e5 TEETH_IMAGE_FOLDER=/data/liuziye/tooth_datasets/2D/teeth-x-ray/teeth_coco nohup bash scripts/mulit_tooth/train_teeth_refcoco_multi.sh > logs/lr2e5.log 2>&1 &
 
 
 # 可选参数（环境变量覆盖默认值）：
@@ -19,6 +19,9 @@
 #   MASTER_PORT          deepspeed 端口（默认: 24999）
 #   CUDA_VISIBLE_DEVICES 使用的GPU（默认: 0）
 #   DEEPSPEED_CONFIG     deepspeed 配置（默认: ./scripts/zero2_bf16_config.json）
+#   REPORT_TO            日志上报（默认: tensorboard；可设 none 关闭）
+#   LOGGING_DIR          TensorBoard 日志目录（默认: ${OUTPUT_DIR}/runs）
+#   REFCOCO_CATEGORIES_JSON  COCO categories JSON（默认: ${TEETH_IMAGE_FOLDER}/annotations/train.json）
 #
 # 注意：
 # - 你必须设置 TEETH_IMAGE_FOLDER 指向牙齿 COCO 图像目录（包含 *.jpg）。
@@ -28,7 +31,7 @@
 set -euo pipefail
 
 export DISABLE_ADDMM_CUDA_LT=1
-export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-3}"
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-max_split_size_mb:64}"
 export PYTHONPATH="${PYTHONPATH:-}:$(pwd)"
 
@@ -36,7 +39,9 @@ MASTER_PORT="${MASTER_PORT:-24999}"
 DEEPSPEED_CONFIG="${DEEPSPEED_CONFIG:-./scripts/zero2_bf16_config.json}"
 
 MODEL_NAME_OR_PATH="${MODEL_NAME_OR_PATH:-./PSALM_model}"
-OUTPUT_DIR="${OUTPUT_DIR:-./checkpoint/PSALM_teeth_refcoco_multi}"
+OUTPUT_DIR="${OUTPUT_DIR:-./checkpoint/PSALM_teeth_refcoco_multi_lr2e5}"
+REPORT_TO="${REPORT_TO:-tensorboard}"
+LOGGING_DIR="${LOGGING_DIR:-${OUTPUT_DIR}/runs}"
 
 TEETH_IMAGE_FOLDER="${TEETH_IMAGE_FOLDER:-}"
 if [ -z "${TEETH_IMAGE_FOLDER}" ]; then
@@ -59,6 +64,33 @@ if [ ! -f "${JSON_TRAIN}" ]; then
   exit 1
 fi
 
+REFCOCO_CATEGORIES_JSON="${REFCOCO_CATEGORIES_JSON:-${TEETH_IMAGE_FOLDER}/annotations/train.json}"
+if [ ! -f "${REFCOCO_CATEGORIES_JSON}" ]; then
+  echo "❌ 错误: categories JSON 不存在: ${REFCOCO_CATEGORIES_JSON}"
+  echo "   你可以设置 REFCOCO_CATEGORIES_JSON 指向 COCO-format annotations json（包含 categories 字段）"
+  exit 1
+fi
+
+if [ ! -f "${DEEPSPEED_CONFIG}" ]; then
+  echo "❌ 错误: DeepSpeed 配置不存在: ${DEEPSPEED_CONFIG}"
+  exit 1
+fi
+
+if [ ! -e "${MODEL_NAME_OR_PATH}" ]; then
+  echo "❌ 错误: MODEL_NAME_OR_PATH 不存在: ${MODEL_NAME_OR_PATH}"
+  exit 1
+fi
+
+if [ ! -f "./pretrained_models/model_final_54b88a.pkl" ]; then
+  echo "❌ 错误: vision_tower 权重不存在: ./pretrained_models/model_final_54b88a.pkl"
+  exit 1
+fi
+
+if [ ! -f "./PSALM_stage1/mm_projector.bin" ]; then
+  echo "❌ 错误: 预训练投影头不存在: ./PSALM_stage1/mm_projector.bin"
+  exit 1
+fi
+
 echo "========================================"
 echo "PSALM Teeth RefCOCO Multi 训练（多目标）"
 echo "========================================"
@@ -66,9 +98,12 @@ echo "MODEL_NAME_OR_PATH: ${MODEL_NAME_OR_PATH}"
 echo "OUTPUT_DIR:         ${OUTPUT_DIR}"
 echo "TEETH_IMAGE_FOLDER: ${TEETH_IMAGE_FOLDER}"
 echo "JSON_TRAIN:         ${JSON_TRAIN}"
+echo "REFCOCO_CATEGORIES_JSON: ${REFCOCO_CATEGORIES_JSON}"
 echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES}"
 echo "DEEPSPEED_CONFIG:   ${DEEPSPEED_CONFIG}"
 echo "MASTER_PORT:        ${MASTER_PORT}"
+echo "REPORT_TO:          ${REPORT_TO}"
+echo "LOGGING_DIR:        ${LOGGING_DIR}"
 echo "开始时间:           $(date '+%Y-%m-%d %H:%M:%S')"
 echo "========================================"
 
@@ -82,7 +117,7 @@ deepspeed --master_port="${MASTER_PORT}" psalm/train/train.py \
   --ref_coco_plus_path "${JSON_TRAIN}" \
   --ref_coco_g_path "${JSON_TRAIN}" \
   --refcoco_image_folder "${TEETH_IMAGE_FOLDER}" \
-  --refcoco_categories_json "${TEETH_IMAGE_FOLDER}/annotations/train.json" \
+  --refcoco_categories_json "${REFCOCO_CATEGORIES_JSON}" \
   --panoptic_json_path "./datasets/coco" \
   --region_json_path "./datasets/PSALM_data/coco_interactive_train_psalm.json" \
   --image_folder "./datasets/coco/train2017" \
@@ -103,7 +138,7 @@ deepspeed --master_port="${MASTER_PORT}" psalm/train/train.py \
   --save_strategy "steps" \
   --save_steps 5000 \
   --save_total_limit 3 \
-  --learning_rate 2e-5 \
+  --learning_rate 3e-5 \
   --weight_decay 0. \
   --warmup_ratio 0.03 \
   --lr_scheduler_type "cosine" \
@@ -114,7 +149,8 @@ deepspeed --master_port="${MASTER_PORT}" psalm/train/train.py \
   --gradient_checkpointing True \
   --dataloader_num_workers 0 \
   --lazy_preprocess True \
-  --report_to none \
+  --report_to "${REPORT_TO}" \
+  --logging_dir "${LOGGING_DIR}" \
   --seg_task "referring" \
   --data_ratio "0||1||0||0"
 
