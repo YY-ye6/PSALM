@@ -543,6 +543,17 @@ class SwinTransformer(nn.Module):
         num_features = [int(embed_dim * 2 ** i) for i in range(self.num_layers)]
         self.num_features = num_features
 
+        # NOTE:
+        # - PSALM/LLaVA 代码路径里会访问 `vision_tower.dummy_feature`，用于在某些分支（例如当前 sample 没有 <image> token）时
+        #   通过 `0. * mm_projector(dummy_feature)` 保证 mm_projector 参与计算图，避免分布式训练/推理中的 unused 参数问题。
+        # - Swin 作为 vision_tower 时并没有该属性，导致 AttributeError。
+        # - 这里注册一个与最后一层输出通道匹配的 dummy_feature（B,C,H,W），H=W=1 即可满足 projector 的输入要求。
+        self.register_buffer(
+            "dummy_feature",
+            torch.zeros(1, self.num_features[-1], 1, 1),
+            persistent=False,
+        )
+
         # add a norm layer for each output
         for i_layer in out_indices:
             layer = norm_layer(num_features[i_layer])

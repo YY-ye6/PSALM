@@ -16,20 +16,20 @@
 set -euo pipefail
 
 # 默认参数
-CHECKPOINT=${1:-"./checkpoint/PSALM_teeth_referring_fixed/checkpoint-20000"}
+CHECKPOINT=${1:-"./checkpoint/teeth_multi_lr2e5/checkpoint-20000"}
 TARGET_TOOTH=${2:-"tooth11"}
 
 # 数据集路径（测试集 .bak 版本）
-JSON_PATH="./datasets/teeth_refcoco/teeth_refcoco_test.json.bak"
+JSON_PATH="./datasets/teeth_refcoco_multi_v2/teeth_refcoco_multi_test.json"
 IMAGE_FOLDER="/data/liuziye/tooth_datasets/2D/teeth-x-ray/teeth_coco/test"
 MASK_CONFIG="./psalm/mask_config/maskformer2_swin_base_384_bs16_50ep.yaml"
 OUTPUT_DIR="./vis/output/prompt_robustness_test"
 
 # 设置GPU（按需改）
-export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-1}
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
 
-IMAGES=("16.jpg" "43.jpg")
-
+# IMAGES=("16.jpg" "37.jpg")
+IMAGES=("37.jpg")
 echo "=========================================="
 echo "PSALM Teeth 提示词鲁棒性评估（测试集可视化）"
 echo "=========================================="

@@ -130,20 +130,20 @@ deepspeed --master_port="${MASTER_PORT}" psalm/train/train.py \
   --bf16 True \
   --fp16 False \
   --output_dir "${OUTPUT_DIR}" \
-  --num_train_epochs 5 \
+  --num_train_epochs "${NUM_TRAIN_EPOCHS:-3}" \
   --per_device_train_batch_size 1 \
   --per_device_eval_batch_size 1 \
-  --gradient_accumulation_steps 8 \
+  --gradient_accumulation_steps "${GRADIENT_ACCUMULATION_STEPS:-8}" \
   --evaluation_strategy "no" \
   --save_strategy "steps" \
-  --save_steps 5000 \
+  --save_steps "${SAVE_STEPS:-2000}" \
   --save_total_limit 3 \
-  --learning_rate 3e-5 \
-  --weight_decay 0. \
-  --warmup_ratio 0.03 \
-  --lr_scheduler_type "cosine" \
+  --learning_rate "${LEARNING_RATE:-3e-5}" \
+  --weight_decay "${WEIGHT_DECAY:-0.}" \
+  --warmup_ratio "${WARMUP_RATIO:-0.03}" \
+  --lr_scheduler_type "${LR_SCHEDULER_TYPE:-cosine}" \
   --logging_steps 10 \
-  --max_grad_norm 1.0 \
+  --max_grad_norm "${MAX_GRAD_NORM:-1.0}" \
   --tf32 False \
   --model_max_length 1024 \
   --gradient_checkpointing True \

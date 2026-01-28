@@ -33,6 +33,7 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
+from typing import Dict
 from pathlib import Path
 from typing import Iterable, List, Tuple
 
@@ -102,6 +103,67 @@ def _binary_iou(pred: np.ndarray, gt: np.ndarray) -> Tuple[int, int, float]:
     return inter, union, iou
 
 
+def _binary_dice_from_areas(inter: int, pred_area: int, gt_area: int) -> float:
+    """
+    Dice 系数（F1）/ Dice coefficient (F1).
+    dice = 2*|A∩B| / (|A|+|B|)
+    """
+    denom = float(pred_area + gt_area)
+    if denom <= 0.0:
+        return 1.0
+    return float(2.0 * float(inter)) / float(denom + 1e-10)
+
+
+def _mask_boundary(mask: np.ndarray) -> np.ndarray:
+    """
+    提取二值 mask 的边界（1 像素宽）
+    Extract 1-pixel boundary from a binary mask.
+    """
+    m = (mask.astype(np.uint8) > 0).astype(np.uint8)
+    if int(m.sum()) == 0:
+        return np.zeros_like(m, dtype=np.uint8)
+    kernel = np.ones((3, 3), dtype=np.uint8)
+    eroded = cv2.erode(m, kernel, iterations=1)
+    boundary = (m ^ eroded).astype(np.uint8)
+    return boundary
+
+
+def _hd95_pixels(pred: np.ndarray, gt: np.ndarray) -> float:
+    """
+    Hausdorff Distance 95%（像素单位）/ HD95 in pixel units.
+
+    使用距离变换实现（避免额外依赖 scipy）。
+    Implemented with distance transform (no scipy dependency).
+    """
+    pred_b = _mask_boundary(pred)
+    gt_b = _mask_boundary(gt)
+
+    pred_has = int(pred_b.sum()) > 0
+    gt_has = int(gt_b.sum()) > 0
+    if (not pred_has) and (not gt_has):
+        return 0.0
+
+    # 任何一方为空时，HD95 不可定义；这里用对角线长度作为惩罚上限，保证可比较与可聚合
+    # If either side is empty, HD95 is undefined; use image diagonal as a capped penalty.
+    h, w = pred_b.shape[:2]
+    diag = float((h * h + w * w) ** 0.5)
+    if (not pred_has) or (not gt_has):
+        return diag
+
+    # cv2.distanceTransform: distance to nearest zero pixel
+    # so set boundary pixels to 0, others to 1
+    dt_gt = cv2.distanceTransform((1 - gt_b).astype(np.uint8), cv2.DIST_L2, 3)
+    dt_pred = cv2.distanceTransform((1 - pred_b).astype(np.uint8), cv2.DIST_L2, 3)
+
+    d_pred_to_gt = dt_gt[pred_b.astype(bool)]
+    d_gt_to_pred = dt_pred[gt_b.astype(bool)]
+    if d_pred_to_gt.size == 0 or d_gt_to_pred.size == 0:
+        return diag
+
+    d = np.concatenate([d_pred_to_gt, d_gt_to_pred], axis=0)
+    return float(np.percentile(d, 95))
+
+
 def _best_match_mean_iou(pred_masks: np.ndarray, gt_masks: np.ndarray) -> float:
     """
     对每个 GT 实例，取与预测实例集合中的最大 IoU，最后对 GT 求平均
@@ -123,6 +185,69 @@ def _best_match_mean_iou(pred_masks: np.ndarray, gt_masks: np.ndarray) -> float:
             ious[gi, pi] = iou
 
     return float(np.mean(np.max(ious, axis=1)))
+
+
+@dataclass
+class _MetricsAgg:
+    """指标聚合器 / Metric aggregator"""
+
+    sample_count: int = 0
+    union_inter_total: int = 0
+    union_union_total: int = 0
+    union_iou_sum: float = 0.0
+    union_pred_area_total: int = 0
+    union_gt_area_total: int = 0
+    union_dice_sum: float = 0.0
+    union_hd95_sum: float = 0.0
+
+    match_iou_sum: float = 0.0
+    target_count_sum: int = 0
+
+    def update(
+        self,
+        *,
+        inter: int,
+        union: int,
+        iou: float,
+        pred_area: int,
+        gt_area: int,
+        dice: float,
+        hd95: float,
+        match_iou: float,
+        target_count: int,
+    ) -> None:
+        self.sample_count += 1
+        self.union_inter_total += int(inter)
+        self.union_union_total += int(union)
+        self.union_iou_sum += float(iou)
+        self.union_pred_area_total += int(pred_area)
+        self.union_gt_area_total += int(gt_area)
+        self.union_dice_sum += float(dice)
+        self.union_hd95_sum += float(hd95)
+        self.match_iou_sum += float(match_iou)
+        self.target_count_sum += int(target_count)
+
+    def summary(self) -> Dict[str, float]:
+        n = float(self.sample_count) if self.sample_count > 0 else 0.0
+        union_ciou = float(self.union_inter_total) / float(self.union_union_total + 1e-10)
+        union_giou = float(self.union_iou_sum) / float(n + 1e-10)
+        union_cdice = float(2.0 * float(self.union_inter_total)) / float(
+            float(self.union_pred_area_total + self.union_gt_area_total) + 1e-10
+        )
+        union_gdice = float(self.union_dice_sum) / float(n + 1e-10)
+        union_hd95 = float(self.union_hd95_sum) / float(n + 1e-10)
+        match_giou = float(self.match_iou_sum) / float(n + 1e-10)
+        avg_targets = float(self.target_count_sum) / float(n + 1e-10)
+        return {
+            "union_giou": union_giou,
+            "union_ciou": union_ciou,
+            "union_gdice": union_gdice,
+            "union_cdice": union_cdice,
+            "union_hd95": union_hd95,
+            "match_giou": match_giou,
+            "avg_targets": avg_targets,
+            "sample_count": float(self.sample_count),
+        }
 
 
 @dataclass
@@ -156,6 +281,10 @@ class DataArguments:
 
     # 输出控制 / Output control
     save_pkl: bool = field(default=False, metadata={"help": "是否保存预测 pkl / Save predictions pkl"})
+    group_by_target_count: bool = field(
+        default=False,
+        metadata={"help": "是否按 JSON 中 target_count 分组统计 / Group metrics by target_count"},
+    )
 
 
 def _select_topk_pred_masks(
@@ -251,12 +380,8 @@ def evaluation() -> None:
     model.to(device=device, dtype=torch.float).eval()
 
     # 统计量 / Aggregates
-    union_inter_total = 0
-    union_union_total = 0
-    union_iou_sum = 0.0
-    match_iou_sum = 0.0
-    sample_count = 0
-    target_count_sum = 0
+    overall = _MetricsAgg()
+    by_target_count: Dict[int, _MetricsAgg] = {}
 
     # 可选保存 / Optional saving
     save_list = []
@@ -268,9 +393,11 @@ def evaluation() -> None:
             anns = sample.get("anns") or []
             h = int(sample["image_info"]["height"])
             w = int(sample["image_info"]["width"])
+            target_count_json = sample.get("target_count")
 
             gt_masks = _decode_anns_to_bool_masks(anns, h, w).astype(np.uint8)
             gt_union = np.any(gt_masks.astype(bool), axis=0).astype(np.uint8) if gt_masks.size else np.zeros((h, w), dtype=np.uint8)
+            target_count = int(gt_masks.shape[0])
 
             # Top-K: 默认按 GT 个数 / K defaults to GT instance count
             topk_mode = (data_args.topk_mode or "gt").lower()
@@ -308,14 +435,44 @@ def evaluation() -> None:
             pred_union = np.any(pred_sel.astype(bool), axis=0).astype(np.uint8) if pred_sel.size else np.zeros((h, w), dtype=np.uint8)
 
             inter, uni, iou = _binary_iou(pred_union, gt_union)
+            pred_area = int(pred_union.astype(bool).sum())
+            gt_area = int(gt_union.astype(bool).sum())
+            dice = _binary_dice_from_areas(inter, pred_area, gt_area)
+            hd95 = _hd95_pixels(pred_union, gt_union)
             match_iou = _best_match_mean_iou(pred_sel, gt_masks)
 
-            union_inter_total += inter
-            union_union_total += uni
-            union_iou_sum += iou
-            match_iou_sum += match_iou
-            sample_count += 1
-            target_count_sum += int(gt_masks.shape[0])
+            overall.update(
+                inter=inter,
+                union=uni,
+                iou=iou,
+                pred_area=pred_area,
+                gt_area=gt_area,
+                dice=dice,
+                hd95=hd95,
+                match_iou=match_iou,
+                target_count=target_count,
+            )
+
+            if data_args.group_by_target_count:
+                # 优先以 JSON 的 target_count 为准，缺失时回退到 len(anns)
+                # Prefer JSON target_count; fallback to len(anns) if missing.
+                if target_count_json is not None:
+                    group_key = int(target_count_json)
+                else:
+                    group_key = int(target_count)
+                if group_key not in by_target_count:
+                    by_target_count[group_key] = _MetricsAgg()
+                by_target_count[group_key].update(
+                    inter=inter,
+                    union=uni,
+                    iou=iou,
+                    pred_area=pred_area,
+                    gt_area=gt_area,
+                    dice=dice,
+                    hd95=hd95,
+                    match_iou=match_iou,
+                    target_count=target_count,
+                )
 
             if data_args.save_pkl:
                 save_list.append(
@@ -337,30 +494,65 @@ def evaluation() -> None:
             if (idx == 0) or ((idx + 1) % 20 == 0) or ((idx + 1) == total_samples):
                 elapsed = time.time() - start_time
                 it_s = (idx + 1) / max(elapsed, 1e-6)
-                union_giou_so_far = union_iou_sum / max(sample_count, 1)
-                match_giou_so_far = match_iou_sum / max(sample_count, 1)
-                avg_targets_so_far = target_count_sum / max(sample_count, 1)
+                sofar = overall.summary()
                 print(
                     f"[{idx+1}/{total_samples}] "
                     f"it/s={it_s:.2f} "
-                    f"union_giou={union_giou_so_far:.4f} "
-                    f"match_giou={match_giou_so_far:.4f} "
-                    f"avg_targets={avg_targets_so_far:.2f}",
+                    f"union_giou={sofar['union_giou']:.4f} "
+                    f"union_gdice={sofar['union_gdice']:.4f} "
+                    f"union_hd95={sofar['union_hd95']:.2f} "
+                    f"match_giou={sofar['match_giou']:.4f} "
+                    f"avg_targets={sofar['avg_targets']:.2f}",
                     flush=True,
                 )
 
-    union_ciou = float(union_inter_total) / float(union_union_total + 1e-10)
-    union_giou = float(union_iou_sum) / float(sample_count + 1e-10)
-    match_giou = float(match_iou_sum) / float(sample_count + 1e-10)
-    avg_targets = float(target_count_sum) / float(sample_count + 1e-10)
+    final = overall.summary()
 
-    msg = (
-        f"benchmark: {save_suffix}: "
-        f"union_giou: {union_giou:.4f}, "
-        f"union_ciou: {union_ciou:.4f}, "
-        f"match_giou: {match_giou:.4f}, "
-        f"avg_targets: {avg_targets:.2f}"
+    lines: List[str] = []
+    lines.append(
+        "benchmark: {save_suffix}: "
+        "union_giou: {union_giou:.4f}, "
+        "union_ciou: {union_ciou:.4f}, "
+        "union_gdice: {union_gdice:.4f}, "
+        "union_cdice: {union_cdice:.4f}, "
+        "union_hd95(px): {union_hd95:.2f}, "
+        "match_giou: {match_giou:.4f}, "
+        "avg_targets: {avg_targets:.2f}".format(
+            save_suffix=save_suffix,
+            union_giou=final["union_giou"],
+            union_ciou=final["union_ciou"],
+            union_gdice=final["union_gdice"],
+            union_cdice=final["union_cdice"],
+            union_hd95=final["union_hd95"],
+            match_giou=final["match_giou"],
+            avg_targets=final["avg_targets"],
+        )
     )
+
+    if data_args.group_by_target_count:
+        lines.append("by_target_count:")
+        for tc in sorted(by_target_count.keys()):
+            s = by_target_count[tc].summary()
+            lines.append(
+                "  target_count={tc} (n={n}): "
+                "union_giou={union_giou:.4f}, "
+                "union_ciou={union_ciou:.4f}, "
+                "union_gdice={union_gdice:.4f}, "
+                "union_cdice={union_cdice:.4f}, "
+                "union_hd95(px)={union_hd95:.2f}, "
+                "match_giou={match_giou:.4f}".format(
+                    tc=tc,
+                    n=int(s["sample_count"]),
+                    union_giou=s["union_giou"],
+                    union_ciou=s["union_ciou"],
+                    union_gdice=s["union_gdice"],
+                    union_cdice=s["union_cdice"],
+                    union_hd95=s["union_hd95"],
+                    match_giou=s["match_giou"],
+                )
+            )
+
+    msg = "\n".join(lines)
     print(msg)
 
     save_dir = Path(model_path) / "pred_pkl"
