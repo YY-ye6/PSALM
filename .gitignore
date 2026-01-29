@@ -181,6 +181,7 @@ datasets/
 
 checkpoint/*
 logs/*
-
+docs/
 vis/output/
 test/results
+results/
