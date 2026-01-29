@@ -136,9 +136,9 @@ deepspeed --master_port="${MASTER_PORT}" psalm/train/train.py \
   --gradient_accumulation_steps "${GRADIENT_ACCUMULATION_STEPS:-8}" \
   --evaluation_strategy "no" \
   --save_strategy "steps" \
-  --save_steps "${SAVE_STEPS:-2000}" \
+  --save_steps "${SAVE_STEPS:-4000}" \
   --save_total_limit 3 \
-  --learning_rate "${LEARNING_RATE:-3e-5}" \
+  --learning_rate "${LEARNING_RATE:-1e-4}" \
   --weight_decay "${WEIGHT_DECAY:-0.}" \
   --warmup_ratio "${WARMUP_RATIO:-0.03}" \
   --lr_scheduler_type "${LR_SCHEDULER_TYPE:-cosine}" \
