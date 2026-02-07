@@ -33,7 +33,7 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Dict
+from typing import Any, Dict
 from pathlib import Path
 from typing import Iterable, List, Tuple
 
@@ -280,10 +280,22 @@ class DataArguments:
     score_thr: float = field(default=0.0, metadata={"help": "预测分数阈值 / Score threshold"})
 
     # 输出控制 / Output control
+    output_dir: str = field(
+        default="",
+        metadata={"help": "结果输出目录；为空则默认写到 <model_path>/pred_pkl / Output directory"},
+    )
     save_pkl: bool = field(default=False, metadata={"help": "是否保存预测 pkl / Save predictions pkl"})
     group_by_target_count: bool = field(
         default=False,
         metadata={"help": "是否按 JSON 中 target_count 分组统计 / Group metrics by target_count"},
+    )
+    group_oracle_max: bool = field(
+        default=False,
+        metadata={"help": "是否按提示组取最大分数再汇总 / Aggregate by prompt-group max"},
+    )
+    group_oracle_metric: str = field(
+        default="union_iou",
+        metadata={"help": "组内取最大时使用的指标: union_iou 或 match_iou / Metric used for group max"},
     )
 
 
@@ -322,6 +334,39 @@ def _iter_gt_data(json_path: str) -> Iterable[dict]:
     if not isinstance(data, list):
         raise ValueError(f"JSON 格式错误（不是 list）: {json_path}")
     return data
+
+
+def _pct_change(new: float, base: float) -> float:
+    """百分比变化 / percent change in %."""
+    return (float(new) - float(base)) / (abs(float(base)) + 1e-10) * 100.0
+
+
+def _build_prompt_group_key(sample: dict, target_count_fallback: int) -> Tuple[Any, ...]:
+    """
+    构建“同目标不同提示”的分组键。
+    Build grouping key for "same target set with different prompts".
+
+    规则 / Rules:
+    - group 类型优先使用 (image, group_key)
+    - 其余类型使用 (sample_type, image, tooth_set, target_count)
+    """
+    sample_type = str(sample.get("sample_type") or "unknown")
+    image_key = str(sample.get("image") or sample.get("image_info", {}).get("file_name") or "")
+
+    tooth_set_raw = sample.get("tooth_set") or []
+    tooth_set = tuple(int(t) for t in tooth_set_raw)
+
+    target_count_json = sample.get("target_count")
+    if target_count_json is None:
+        target_count = int(target_count_fallback)
+    else:
+        target_count = int(target_count_json)
+
+    group_key = sample.get("group_key")
+    if sample_type == "group" and group_key is not None:
+        return ("group", image_key, str(group_key), tooth_set, target_count)
+
+    return (sample_type, image_key, tooth_set, target_count)
 
 
 def evaluation() -> None:
@@ -382,6 +427,7 @@ def evaluation() -> None:
     # 统计量 / Aggregates
     overall = _MetricsAgg()
     by_target_count: Dict[int, _MetricsAgg] = {}
+    group_oracle_best: Dict[Tuple[Any, ...], Dict[str, float]] = {}
 
     # 可选保存 / Optional saving
     save_list = []
@@ -452,6 +498,30 @@ def evaluation() -> None:
                 match_iou=match_iou,
                 target_count=target_count,
             )
+
+            if data_args.group_oracle_max:
+                group_key_prompt = _build_prompt_group_key(sample, target_count)
+                select_metric = (data_args.group_oracle_metric or "union_iou").lower()
+                if select_metric == "match_iou":
+                    sel_score = float(match_iou)
+                else:
+                    sel_score = float(iou)
+                    select_metric = "union_iou"
+
+                prev = group_oracle_best.get(group_key_prompt)
+                if (prev is None) or (sel_score > float(prev["sel_score"])):
+                    group_oracle_best[group_key_prompt] = {
+                        "sel_score": sel_score,
+                        "inter": float(inter),
+                        "union": float(uni),
+                        "iou": float(iou),
+                        "pred_area": float(pred_area),
+                        "gt_area": float(gt_area),
+                        "dice": float(dice),
+                        "hd95": float(hd95),
+                        "match_iou": float(match_iou),
+                        "target_count": float(target_count),
+                    }
 
             if data_args.group_by_target_count:
                 # 优先以 JSON 的 target_count 为准，缺失时回退到 len(anns)
@@ -552,10 +622,69 @@ def evaluation() -> None:
                 )
             )
 
+    if data_args.group_oracle_max:
+        oracle_agg = _MetricsAgg()
+        for rec in group_oracle_best.values():
+            oracle_agg.update(
+                inter=int(rec["inter"]),
+                union=int(rec["union"]),
+                iou=float(rec["iou"]),
+                pred_area=int(rec["pred_area"]),
+                gt_area=int(rec["gt_area"]),
+                dice=float(rec["dice"]),
+                hd95=float(rec["hd95"]),
+                match_iou=float(rec["match_iou"]),
+                target_count=int(rec["target_count"]),
+            )
+        oracle = oracle_agg.summary()
+        select_metric = (data_args.group_oracle_metric or "union_iou").lower()
+        if select_metric not in {"union_iou", "match_iou"}:
+            select_metric = "union_iou"
+        lines.append(
+            "group_oracle_max (metric={metric}, groups={groups}, raw_samples={raw}): "
+            "union_giou={union_giou:.4f}, "
+            "union_ciou={union_ciou:.4f}, "
+            "union_gdice={union_gdice:.4f}, "
+            "union_cdice={union_cdice:.4f}, "
+            "union_hd95(px)={union_hd95:.2f}, "
+            "match_giou={match_giou:.4f}, "
+            "avg_targets={avg_targets:.2f}".format(
+                metric=select_metric,
+                groups=len(group_oracle_best),
+                raw=total_samples,
+                union_giou=oracle["union_giou"],
+                union_ciou=oracle["union_ciou"],
+                union_gdice=oracle["union_gdice"],
+                union_cdice=oracle["union_cdice"],
+                union_hd95=oracle["union_hd95"],
+                match_giou=oracle["match_giou"],
+                avg_targets=oracle["avg_targets"],
+            )
+        )
+        lines.append(
+            "oracle_gain_vs_raw: "
+            "union_giou={ugi:+.2f}%, "
+            "union_ciou={uci:+.2f}%, "
+            "union_gdice={ugd:+.2f}%, "
+            "union_cdice={ucd:+.2f}%, "
+            "union_hd95={uhd:+.2f}%, "
+            "match_giou={mgi:+.2f}%".format(
+                ugi=_pct_change(oracle["union_giou"], final["union_giou"]),
+                uci=_pct_change(oracle["union_ciou"], final["union_ciou"]),
+                ugd=_pct_change(oracle["union_gdice"], final["union_gdice"]),
+                ucd=_pct_change(oracle["union_cdice"], final["union_cdice"]),
+                uhd=_pct_change(oracle["union_hd95"], final["union_hd95"]),
+                mgi=_pct_change(oracle["match_giou"], final["match_giou"]),
+            )
+        )
+
     msg = "\n".join(lines)
     print(msg)
 
-    save_dir = Path(model_path) / "pred_pkl"
+    if str(data_args.output_dir).strip():
+        save_dir = Path(data_args.output_dir)
+    else:
+        save_dir = Path(model_path) / "pred_pkl"
     save_dir.mkdir(parents=True, exist_ok=True)
     (save_dir / f"pred_{save_suffix}.txt").write_text(msg, encoding="utf-8")
 
