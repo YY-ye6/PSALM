@@ -29,7 +29,7 @@ MASK_CONFIG="./psalm/mask_config/maskformer2_swin_base_384_bs16_50ep.yaml"
 OUTPUT_DIR="./vis/output/prompt_robustness_multi_target"
 
 # 设置GPU（按需改）
-export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-2}
 
 echo "=========================================="
 echo "PSALM Teeth 多目标提示词鲁棒性评估"

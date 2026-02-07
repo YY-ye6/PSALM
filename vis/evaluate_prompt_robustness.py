@@ -96,6 +96,10 @@ class PromptRobustnessArgs:
         default=None,
         metadata={"help": "从指定的CSV文件恢复评估进度"}
     )
+    use_hungarian: bool = field(
+        default=True,
+        metadata={"help": "是否使用匈牙利匹配算法进行候选选择"}
+    )
     version: str = field(default="llava_phi")
     seg_task: str = field(default="referring")
     model_map_name: str = field(default="psalm")
@@ -802,6 +806,190 @@ class PromptRobustnessEvaluator:
 
         return float(hd95)
 
+    @staticmethod
+    def _get_expected_tooth_position(tooth_name: str) -> np.ndarray:
+        """返回牙位的预期归一化位置 (x, y) ∈ [0, 1]²
+
+        基于ADA (Universal Numbering System) 牙位编号的解剖学位置
+        ADA编号：1-32
+        - 1-16: 上颌（从右到左）
+        - 17-32: 下颌（从左到右）
+        """
+        # 提取数字
+        tooth_num = int(tooth_name.replace('tooth', ''))
+
+        # ADA编号系统
+        # 上颌 (1-16)：从右到左
+        # 下颌 (17-32)：从左到右
+
+        # X坐标：归一化位置（0=左，1=右）
+        if 1 <= tooth_num <= 16:  # 上颌
+            # 从右到左编号，所以需要反转
+            x = 1.0 - (tooth_num - 1) / 15.0
+            y = 0.35  # 上颌位置
+        elif 17 <= tooth_num <= 32:  # 下颌
+            # 从左到右编号
+            x = (tooth_num - 17) / 15.0
+            y = 0.65  # 下颌位置
+        else:
+            x = 0.5
+            y = 0.5
+
+        return np.array([x, y])
+
+    @staticmethod
+    def _compute_position_penalty(mask: np.ndarray, tooth_name: str, image_shape: tuple) -> float:
+        """计算mask中心与牙位预期位置的偏离度"""
+        h, w = image_shape
+        mask_coords = np.argwhere(mask > 0)
+
+        if len(mask_coords) == 0:
+            return 1.0  # 最大惩罚
+
+        # Mask中心
+        center_y, center_x = mask_coords.mean(axis=0)
+        normalized_center = np.array([center_x / w, center_y / h])
+
+        # 牙位预期位置
+        expected_center = PromptRobustnessEvaluator._get_expected_tooth_position(tooth_name)
+
+        # 欧氏距离
+        distance = np.linalg.norm(normalized_center - expected_center)
+
+        # 归一化到 [0, 1]（假设最大偏离是对角线的一半）
+        max_distance = np.sqrt(2) / 2
+        return min(distance / max_distance, 1.0)
+
+    @staticmethod
+    def _compute_shape_penalty(mask: np.ndarray) -> float:
+        """计算mask形状的不合理度"""
+        mask_uint8 = (mask > 0).astype(np.uint8)
+
+        # 1. 连通性检查
+        num_components, _ = cv2.connectedComponents(mask_uint8)
+        connectivity_penalty = min((num_components - 1) * 0.3, 1.0)
+
+        # 2. 紧密度 (圆度)
+        contours, _ = cv2.findContours(mask_uint8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if contours and len(contours[0]) >= 5:
+            contour = contours[0]
+            area = cv2.contourArea(contour)
+            perimeter = cv2.arcLength(contour, True)
+            if perimeter > 0:
+                compactness = 4 * np.pi * area / (perimeter ** 2)
+                # 理想圆形 compactness=1，牙齿通常 0.2-0.5
+                shape_penalty = min(abs(compactness - 0.35) * 2, 1.0)
+            else:
+                shape_penalty = 1.0
+        else:
+            shape_penalty = 1.0
+
+        # 3. 面积合理性 (避免过大或过小)
+        h, w = mask.shape
+        area_ratio = mask.sum() / (h * w)
+        if area_ratio < 0.0005 or area_ratio > 0.15:
+            size_penalty = 1.0
+        else:
+            size_penalty = 0.0
+
+        return min(connectivity_penalty + shape_penalty * 0.5 + size_penalty * 0.5, 1.0)
+
+    @staticmethod
+    def _compute_semantic_similarity(prompt_text: str) -> float:
+        """基于prompt类型计算语义相似度基线
+
+        这是一个简化版本，后续可以集成CLIP等模型
+        """
+        text_lower = prompt_text.lower().strip()
+
+        # Type 1: tooth11 (紧凑) - 最高
+        if re.fullmatch(r'tooth\d+', text_lower):
+            return 0.95
+        # Type 2: tooth 11 (空格) - 高
+        if re.fullmatch(r'tooth\s+\d+', text_lower):
+            return 0.90
+        # Type 3: 11 (纯数字) - 高
+        if re.fullmatch(r'\d+', text_lower):
+            return 0.92
+        # Type 5: UR canine (缩写) - 中低
+        if re.match(r'^(ur|ul|lr|ll)\b', text_lower):
+            return 0.60
+        # Type 4: upper right canine (完整英文) - 低
+        if any(k in text_lower for k in ['upper', 'lower', 'left', 'right', 'canine', 'incisor', 'premolar', 'molar']):
+            return 0.50
+
+        return 0.70
+
+    def _hungarian_match_selection(
+        self,
+        pred_masks: np.ndarray,
+        scores: np.ndarray,
+        prompt_text: str,
+        tooth_name: str,
+        image_shape: tuple
+    ) -> tuple:
+        """使用匈牙利匹配算法选择最优mask候选
+
+        Args:
+            pred_masks: (N, H, W) N个候选mask
+            scores: (N,) N个confidence scores
+            prompt_text: 提示词文本
+            tooth_name: 牙位名称 (如 "tooth11")
+            image_shape: (H, W)
+
+        Returns:
+            (best_mask, best_score, best_idx, cost_details)
+        """
+        N = len(pred_masks)
+        if N == 0:
+            return None, 0.0, -1, {}
+
+        # 构建Cost矩阵 (N个候选 × 4个特征)
+        cost_matrix = np.zeros((N, 4))
+
+        for i, mask in enumerate(pred_masks):
+            # 特征1: 负置信度 (越小越好)
+            cost_matrix[i, 0] = -scores[i]
+
+            # 特征2: 语义不匹配度 (转为cost)
+            semantic_sim = self._compute_semantic_similarity(prompt_text)
+            cost_matrix[i, 1] = 1.0 - semantic_sim
+
+            # 特征3: 位置偏离度
+            position_penalty = self._compute_position_penalty(mask, tooth_name, image_shape)
+            cost_matrix[i, 2] = position_penalty
+
+            # 特征4: 形状不合理度
+            shape_penalty = self._compute_shape_penalty(mask)
+            cost_matrix[i, 3] = shape_penalty
+
+        # 归一化各列到 [0, 1]
+        cost_matrix_normalized = cost_matrix.copy()
+        for j in range(4):
+            col_min = cost_matrix[:, j].min()
+            col_max = cost_matrix[:, j].max()
+            if col_max > col_min:
+                cost_matrix_normalized[:, j] = (cost_matrix[:, j] - col_min) / (col_max - col_min)
+
+        # 权重（可调节）
+        weights = np.array([0.35, 0.25, 0.25, 0.15])
+
+        # 计算总cost
+        total_costs = (cost_matrix_normalized * weights).sum(axis=1)
+
+        # 选择总cost最小的候选
+        best_idx = int(np.argmin(total_costs))
+
+        # 返回详细信息
+        cost_details = {
+            'cost_matrix': cost_matrix_normalized.tolist(),
+            'weights': weights.tolist(),
+            'total_costs': total_costs.tolist(),
+            'best_idx': best_idx
+        }
+
+        return pred_masks[best_idx], float(scores[best_idx]), best_idx, cost_details
+
     def _run_inference(self, image_path: str, text_prompt: str) -> Tuple[np.ndarray, np.ndarray, int, int]:
         """
         运行模型推理
@@ -831,10 +1019,19 @@ class PromptRobustnessEvaluator:
         return pred_masks, scores, h, w
 
     def _evaluate_single_prompt(self, image_path: str, prompt_text: str, gt_mask: np.ndarray,
-                                h: int, w: int) -> Dict:
+                                h: int, w: int, tooth_name: Optional[str] = None,
+                                use_hungarian: bool = False) -> Dict:
         """
         评估单个提示词
         返回：{iou, confidence, rank, success, pred_mask}
+
+        Args:
+            image_path: 图像路径
+            prompt_text: 提示词文本
+            gt_mask: Ground truth mask
+            h, w: 图像高度和宽度
+            tooth_name: 牙位名称 (如 "tooth11")，用于匈牙利匹配
+            use_hungarian: 是否使用匈牙利匹配算法选择候选
         """
         try:
             pred_masks, scores, _, _ = self._run_inference(image_path, prompt_text)
@@ -861,17 +1058,49 @@ class PromptRobustnessEvaluator:
             ious = np.array([self._compute_iou(resized_masks[i], gt_mask)
                             for i in range(len(resized_masks))])
 
-            # 找到IoU最高的候选
+            # 找到IoU最高的候选（用于计算rank和best_iou）
             best_iou_idx = int(np.argmax(ious))
             best_iou = float(ious[best_iou_idx])
 
-            # 找到score最高的候选（top1）
-            best_score_idx = int(np.argmax(scores))
-            top1_confidence = float(scores[best_score_idx])
-            top1_mask = resized_masks[best_score_idx]
+            # 选择top1候选：根据参数选择方法
+            if use_hungarian and tooth_name:
+                # 使用匈牙利匹配算法
+                top1_mask, top1_confidence, best_idx, cost_details = self._hungarian_match_selection(
+                    pred_masks=resized_masks,
+                    scores=scores,
+                    prompt_text=prompt_text,
+                    tooth_name=tooth_name,
+                    image_shape=(h, w)
+                )
+                top1_iou = float(ious[best_idx])
 
-            # 计算top1的IoU
-            top1_iou = float(ious[best_score_idx])
+                # 计算正确mask的排名（按score降序）
+                score_order = np.argsort(scores)[::-1]
+                rank = int(np.where(score_order == best_iou_idx)[0][0]) + 1
+
+                # 保存匈牙利匹配的详细信息
+                hungarian_info = {
+                    "hungarian_used": True,
+                    "hungarian_idx": best_idx,
+                    "hungarian_cost": float(cost_details.get('total_costs', [])[best_idx]) if cost_details else 0.0
+                }
+            else:
+                # 原始方法：使用score最高的候选
+                best_score_idx = int(np.argmax(scores))
+                top1_mask = resized_masks[best_score_idx]
+                top1_confidence = float(scores[best_score_idx])
+                top1_iou = float(ious[best_score_idx])
+                best_idx = best_score_idx
+
+                # 计算正确mask的排名（按score降序）
+                score_order = np.argsort(scores)[::-1]
+                rank = int(np.where(score_order == best_iou_idx)[0][0]) + 1
+
+                hungarian_info = {
+                    "hungarian_used": False,
+                    "hungarian_idx": -1,
+                    "hungarian_cost": 0.0
+                }
 
             # 计算额外的评估指标（基于top1预测）
             top1_giou = self._compute_giou(top1_mask, gt_mask)
@@ -879,11 +1108,7 @@ class PromptRobustnessEvaluator:
             top1_dice = self._compute_dice(top1_mask, gt_mask)
             top1_hd95 = self._compute_hd95(top1_mask, gt_mask)
 
-            # 计算正确mask的排名（按score降序）
-            score_order = np.argsort(scores)[::-1]
-            rank = int(np.where(score_order == best_iou_idx)[0][0]) + 1
-
-            return {
+            result = {
                 "iou": top1_iou,  # top1的IoU
                 "giou": top1_giou,  # top1的GIoU
                 "ciou": top1_ciou,  # top1的CIoU
@@ -898,6 +1123,11 @@ class PromptRobustnessEvaluator:
                 "error": None
             }
 
+            # 添加匈牙利匹配信息
+            result.update(hungarian_info)
+
+            return result
+
         except Exception as e:
             return {
                 "iou": 0.0,
@@ -909,7 +1139,10 @@ class PromptRobustnessEvaluator:
                 "rank": -1,
                 "success": False,
                 "pred_mask": None,
-                "error": str(e)
+                "error": str(e),
+                "hungarian_used": False,
+                "hungarian_idx": -1,
+                "hungarian_cost": 0.0
             }
 
     def evaluate_image(self, image_name: str, skip_completed: set = None):
@@ -997,12 +1230,19 @@ class PromptRobustnessEvaluator:
 
                 print(f"  [{prompt_idx}/{num_prompts}] 评估提示词({prompt_type}): \"{prompt_text}\"", end=" ... ")
 
-                result = self._evaluate_single_prompt(image_path, prompt_text, gt_mask, h, w)
+                result = self._evaluate_single_prompt(
+                    image_path, prompt_text, gt_mask, h, w,
+                    tooth_name=tooth_name,
+                    use_hungarian=self.args.use_hungarian
+                )
 
                 if result["error"]:
                     print(f"❌ {result['error']}")
                 else:
-                    print(f"✅ IoU={result['iou']:.3f}, GIoU={result['giou']:.3f}, CIoU={result['ciou']:.3f}, Dice={result['dice']:.3f}, HD95={result['hd95']:.2f}")
+                    method_tag = "🇭🇺" if result.get("hungarian_used") else "📍"
+                    print(f"✅ {method_tag} IoU={result['iou']:.3f}, GIoU={result['giou']:.3f}, CIoU={result['ciou']:.3f}, Dice={result['dice']:.3f}, HD95={result['hd95']:.2f}")
+                    if result.get("hungarian_used"):
+                        print(f"     └─ Hungarian idx={result.get('hungarian_idx', -1)}, cost={result.get('hungarian_cost', 0.0):.3f}")
 
                 # 保存可视化：每种提示词各一张（Pred vs GT 对比）
                 self._save_prompt_visualization(
@@ -1036,7 +1276,10 @@ class PromptRobustnessEvaluator:
                     "rank": result["rank"],
                     "success": result["success"],
                     "num_candidates": result.get("num_candidates", 0),
-                    "error": result["error"]
+                    "error": result["error"],
+                    "hungarian_used": result.get("hungarian_used", False),
+                    "hungarian_idx": result.get("hungarian_idx", -1),
+                    "hungarian_cost": result.get("hungarian_cost", 0.0)
                 }
                 target_results.append(result_record)
                 all_results.append(result_record)
@@ -1151,8 +1394,9 @@ class PromptRobustnessEvaluator:
         """导出CSV格式结果"""
         with open(csv_path, 'w', newline='', encoding='utf-8') as f:
             fieldnames = ["image", "target_id", "tooth", "prompt_type", "prompt_text", "prompt_raw",
-                         "iou", "giou", "ciou", "dice", "hd95", "best_iou", "confidence", "rank", "success", "num_candidates", "error"]
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
+                         "iou", "giou", "ciou", "dice", "hd95", "best_iou", "confidence", "rank", "success", "num_candidates", "error",
+                         "hungarian_used", "hungarian_idx", "hungarian_cost"]
+            writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction='ignore')
             writer.writeheader()
             writer.writerows(results)
 
@@ -1318,8 +1562,9 @@ class PromptRobustnessEvaluator:
         """增量保存结果（用于中断恢复）"""
         with open(csv_path, 'w', newline='', encoding='utf-8') as f:
             fieldnames = ["image", "target_id", "tooth", "prompt_type", "prompt_text", "prompt_raw",
-                         "iou", "giou", "ciou", "dice", "hd95", "best_iou", "confidence", "rank", "success", "num_candidates", "error"]
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
+                         "iou", "giou", "ciou", "dice", "hd95", "best_iou", "confidence", "rank", "success", "num_candidates", "error",
+                         "hungarian_used", "hungarian_idx", "hungarian_cost"]
+            writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction='ignore')
             writer.writeheader()
             writer.writerows(results)
 

@@ -17,7 +17,7 @@ set -euo pipefail
 
 # 默认参数
 CHECKPOINT=${1:-"./checkpoint/teeth_multi_lr2e5/checkpoint-20000"}
-TARGET_TOOTH=${2:-"tooth11"}
+TARGET_TOOTH=${2:-"tooth4"}
 
 # 数据集路径（测试集 .bak 版本）
 JSON_PATH="./datasets/teeth_refcoco_multi_v2/teeth_refcoco_multi_test.json"
@@ -27,9 +27,14 @@ OUTPUT_DIR="./vis/output/prompt_robustness_test"
 
 # 设置GPU（按需改）
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
-
-# IMAGES=("16.jpg" "37.jpg")
-IMAGES=("37.jpg")
+# Thinking: 用户想让我根据差异最大的5张图片生成运行命令。从上面对话中，差异最大的5个目标是：
+# 1. 193.jpg tooth4 (CV=2.0)
+# 2. 30.jpg tooth11 (CV=2.0)
+# 3. 412.jpg tooth5 (CV=2.0)
+# 4. 163.jpg tooth15 (CV=2.0)
+# 5. 266.jpg tooth4 (CV=2.0)
+# IMAGES=("193.jpg" "37.jpg")
+IMAGES=("163.jpg")
 echo "=========================================="
 echo "PSALM Teeth 提示词鲁棒性评估（测试集可视化）"
 echo "=========================================="
@@ -46,6 +51,9 @@ for IMAGE_NAME in "${IMAGES[@]}"; do
   echo "------------------------------------------"
   echo "Running image: ${IMAGE_NAME}"
   echo "------------------------------------------"
+  # 去掉 .jpg 后缀作为子目录名
+  IMAGE_BASE="${IMAGE_NAME%.jpg}-new"
+  IMAGE_OUTPUT_DIR="${OUTPUT_DIR}/${IMAGE_BASE}"
   python vis/evaluate_prompt_robustness.py \
       --checkpoint "${CHECKPOINT}" \
       --json_path "${JSON_PATH}" \
@@ -53,7 +61,7 @@ for IMAGE_NAME in "${IMAGES[@]}"; do
       --image_name "${IMAGE_NAME}" \
       --target_tooth "${TARGET_TOOTH}" \
       --mask_config "${MASK_CONFIG}" \
-      --output_dir "${OUTPUT_DIR}" \
+      --output_dir "${IMAGE_OUTPUT_DIR}" \
       --iou_threshold 0.5 \
       --save_visualization True \
       --export_csv True \

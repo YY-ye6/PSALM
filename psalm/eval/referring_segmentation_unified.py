@@ -19,6 +19,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+import cv2
 import numpy as np
 import torch
 import transformers
@@ -28,9 +29,7 @@ from psalm import conversation as conversation_lib
 from psalm.eval.hungarian_matching import match_masks_hungarian
 from psalm.eval.referring_segmentation_multi_instance import (
     DataArguments as _BaseDataArguments,
-    _decode_anns_to_bool_masks,
     _iter_gt_data,
-    _select_topk_pred_masks,
 )
 from psalm.model.builder import load_pretrained_model
 from psalm.mm_utils import get_model_name_from_path
@@ -115,6 +114,40 @@ class MetricsAggregator:
             'detection_rate': self.detection_sum / n,
             'avg_targets': self.target_count_sum / n,
         }
+
+
+def _convert_segmentation_to_mask(segmentation: List, height: int, width: int) -> np.ndarray:
+    """将 COCO 格式的 segmentation 转成二值 mask（与 vis 脚本保持一致）。
+
+    注意 / Note:
+    - 这里只实现 polygon list[list[float]] 的解码；RLE 情况按 vis 脚本策略直接忽略。
+    """
+    mask = np.zeros((int(height), int(width)), dtype=np.uint8)
+    if isinstance(segmentation, list):
+        if len(segmentation) > 0 and isinstance(segmentation[0], list):
+            for poly in segmentation:
+                poly_array = np.array(poly).reshape(-1, 2).astype(np.int32)
+                cv2.fillPoly(mask, [poly_array], 1)
+        else:
+            # RLE format (not implemented in vis script)
+            pass
+    return mask.astype(bool)
+
+
+def _resize_pred_masks_like_vis(pred_masks: np.ndarray, height: int, width: int) -> np.ndarray:
+    """按 vis 脚本的策略 resize 并二值化预测 mask。"""
+    if pred_masks is None or pred_masks.size == 0:
+        return np.zeros((0, int(height), int(width)), dtype=np.uint8)
+
+    resized: List[np.ndarray] = []
+    for mask in pred_masks:
+        resized_mask = cv2.resize(
+            mask.astype(np.float32),
+            (int(width), int(height)),
+            interpolation=cv2.INTER_LINEAR,
+        )
+        resized.append((resized_mask > 0.5).astype(np.uint8))
+    return np.stack(resized, axis=0) if resized else np.zeros((0, int(height), int(width)), dtype=np.uint8)
 
 
 def evaluation() -> None:
@@ -223,17 +256,17 @@ def evaluation() -> None:
             target_count = sample.get("target_count", len(anns))
             sample_type = sample.get("sample_type", "unknown")
 
-            # 解码 GT masks
-            gt_masks = _decode_anns_to_bool_masks(anns, h, w).astype(np.uint8)
-
-            # 确定 topk
-            topk_mode = (data_args.topk_mode or "gt").lower()
-            if topk_mode == "all":
-                k = 10**9
-            elif topk_mode == "fixed":
-                k = int(data_args.topk)
+            # 解码 GT masks（与 vis/evaluate_prompt_robustness_by_target_count.py 对齐）
+            gt_list: List[np.ndarray] = []
+            for ann in anns:
+                seg = ann.get("segmentation")
+                if seg is None:
+                    continue
+                gt_list.append(_convert_segmentation_to_mask(seg, h, w))
+            if gt_list:
+                gt_masks = np.stack(gt_list, axis=0).astype(np.uint8)
             else:
-                k = int(gt_masks.shape[0])
+                gt_masks = np.zeros((0, h, w), dtype=np.uint8)
 
             # 准备输入
             inputs = {k_: v.to(device) if torch.is_tensor(v) else v for k_, v in inputs.items()}
@@ -253,16 +286,10 @@ def evaluation() -> None:
             # 提取预测 masks
             out0 = outputs[0]
             inst = out0["instances"]
-            pred_masks = inst.pred_masks.detach().cpu().numpy().astype(np.uint8)
-            scores = inst.scores.detach().cpu().numpy().astype(np.float32)
+            pred_masks = inst.pred_masks.detach().cpu().numpy()
 
-            # 选择 topk
-            pred_sel = _select_topk_pred_masks(
-                pred_masks,
-                scores,
-                k=k,
-                score_thr=float(data_args.score_thr),
-            )
+            # 与 vis 脚本一致：对每个预测 mask 做 resize 到原图尺寸 + 0.5 阈值二值化
+            pred_sel = _resize_pred_masks_like_vis(pred_masks, h, w)
 
             # 使用匈牙利算法匹配
             if data_args.use_hungarian:
