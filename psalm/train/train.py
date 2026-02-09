@@ -168,6 +168,9 @@ class TrainingArguments(transformers.TrainingArguments):
     lora_weight_path: str = ""      # 载入已有 LoRA 权重路径
     lora_bias: str = "none"         # LoRA bias 策略（none/all/lora_only）
     dataloader_drop_last: bool = True  # DataLoader 最后一个不足批是否丢弃（对 DP/DS 有帮助）
+    ref_consistency_weight: float = field(default=0.05)   # Ref一致性损失权重 λ
+    ref_consistency_momentum: float = field(default=0.9)  # 原型EMA动量
+    ref_consistency_warmup_steps: int = field(default=1000)  # 一致性损失线性warmup步数
 
 def maybe_zero_3(param, ignore_status=False, name=None):
     # 在 DeepSpeed ZeRO-3 下安全提取参数到 CPU（用于保存/聚合 state_dict）
@@ -423,6 +426,9 @@ def train():
         model.initial_mask_module(mask2former_ckpt)  # 初始化掩码分割模块（未训练场景）
 
     model.config.use_cache = False  # 训练阶段关闭 KV cache（节省显存/防止梯度问题）
+    model.config.ref_consistency_weight = training_args.ref_consistency_weight
+    model.config.ref_consistency_momentum = training_args.ref_consistency_momentum
+    model.config.ref_consistency_warmup_steps = training_args.ref_consistency_warmup_steps
 
     if model_args.freeze_backbone:
         model.model.requires_grad_(False)  # 冻结 LLM 主干（仅训练多模态/解码部分）

@@ -47,6 +47,7 @@ class CausalOutputWithMask(CausalLMOutputWithPast):
     loss_class_name_class: Optional[torch.FloatTensor] = None
     loss_region_class: Optional[torch.FloatTensor] = None
     loss_llm: Optional[torch.FloatTensor] = None
+    loss_consistency: Optional[torch.FloatTensor] = None
 
 
 class PSALMModel(LlavaMetaModel, PhiModel):
@@ -161,11 +162,115 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
         self.class_name_pooling = nn.AdaptiveAvgPool1d(output_size=1)
         self.region_sampler = region_pooling(num_sample_point=256)
         self.region_projector = nn.Linear(config.hidden_size, mask_decoder_cfg.MODEL.MASK_FORMER.HIDDEN_DIM)
+        # Referring consistency memory bank: key=target uid, value=EMA prototype on CPU
+        self.ref_target_prototypes = {}
+        self.ref_consistency_steps = 0
 
         if is_train_mask_decode:
             print('Mask Decoder has been trained, init directly')
             self.initial_mask_module()
         self.post_init()
+
+    def _build_ref_target_uid(self, sample_seg_info):
+        """
+        Build a stable uid for one referring target from existing seg_info.
+        key = file_name + sorted(annotation ids)
+        """
+        if sample_seg_info is None or not isinstance(sample_seg_info, dict):
+            return None
+        file_name = sample_seg_info.get("file_name", "")
+        annotations = sample_seg_info.get("annotations", [])
+        ann_ids = []
+        if isinstance(annotations, list):
+            for ann in annotations:
+                if isinstance(ann, dict) and "id" in ann:
+                    ann_ids.append(int(ann["id"]))
+        if len(ann_ids) > 0:
+            ann_ids = sorted(set(ann_ids))
+            return f"{file_name}::ann::{'-'.join(map(str, ann_ids))}"
+
+        # Fallback when mapper has popped annotations: build signature from instances
+        instances = sample_seg_info.get("instances", None)
+        if instances is None or not hasattr(instances, "gt_boxes"):
+            return None
+        try:
+            boxes = instances.gt_boxes.tensor.detach().cpu().numpy()
+            classes = instances.gt_classes.detach().cpu().numpy() if hasattr(instances, "gt_classes") else None
+            signatures = []
+            for i, box in enumerate(boxes):
+                box_int = [int(round(float(v))) for v in box.tolist()]
+                if classes is None:
+                    signatures.append(("c", -1, *box_int))
+                else:
+                    signatures.append(("c", int(classes[i]), *box_int))
+            signatures = sorted(signatures)
+            flat = []
+            for item in signatures:
+                flat.append("_".join(map(str, item)))
+            if not file_name:
+                return None
+            return f"{file_name}::ins::{'|'.join(flat)}"
+        except Exception:
+            return None
+
+    def _compute_ref_consistency_loss(self, seg_embedding, seg_info, dataset_type):
+        """
+        Compute consistency loss without changing dataloader/json.
+        Pull current embedding toward historical EMA prototype of the same target.
+        """
+        zero = torch.tensor(0.0, device=seg_embedding.device, dtype=seg_embedding.dtype)
+        if seg_embedding is None:
+            return zero, 0.0
+        if dataset_type is None or len(dataset_type) == 0 or 'referring' not in dataset_type[0]:
+            return zero, 0.0
+        if seg_info is None:
+            return zero, 0.0
+
+        # [B, 1, D] -> [B, D] for referring embedding
+        if seg_embedding.dim() == 3:
+            emb = seg_embedding.mean(dim=1)
+        else:
+            emb = seg_embedding
+        emb = F.normalize(emb.float(), p=2, dim=-1)
+
+        base_weight = float(getattr(self.config, "ref_consistency_weight", 0.0))
+        momentum = float(getattr(self.config, "ref_consistency_momentum", 0.9))
+        warmup_steps = int(getattr(self.config, "ref_consistency_warmup_steps", 0))
+        if warmup_steps > 0:
+            warmup_scale = min(1.0, float(self.ref_consistency_steps + 1) / float(warmup_steps))
+        else:
+            warmup_scale = 1.0
+        active_weight = base_weight * warmup_scale
+
+        losses = []
+        batch_size = min(emb.shape[0], len(seg_info))
+        for idx in range(batch_size):
+            target_uid = self._build_ref_target_uid(seg_info[idx])
+            if target_uid is None:
+                continue
+
+            current = emb[idx]
+            prototype = self.ref_target_prototypes.get(target_uid, None)
+            if prototype is not None and active_weight > 0:
+                proto = prototype.to(device=current.device, dtype=current.dtype)
+                proto = F.normalize(proto, p=2, dim=0)
+                loss_i = 1.0 - F.cosine_similarity(
+                    current.unsqueeze(0), proto.unsqueeze(0), dim=-1
+                ).squeeze(0)
+                losses.append(loss_i)
+
+            current_cpu = current.detach().to(device='cpu', dtype=torch.float32)
+            if prototype is None:
+                new_proto = current_cpu
+            else:
+                new_proto = momentum * prototype + (1.0 - momentum) * current_cpu
+            new_proto = new_proto / (new_proto.norm(p=2) + 1e-6)
+            self.ref_target_prototypes[target_uid] = new_proto
+
+        self.ref_consistency_steps += 1
+        if len(losses) == 0:
+            return zero, active_weight
+        return torch.stack(losses).mean().to(seg_embedding.dtype), active_weight
 
     def initial_mask_module(self, pretrained_path=None, model_args=None):
         if not self.is_train_mask_decode:
@@ -1130,10 +1235,24 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
                     loss_SEG_class = torch.tensor(loss_SEG_class, device=mask_loss.device)
                 if isinstance(loss_region_class, float):
                     loss_region_class = torch.tensor(loss_region_class, device=mask_loss.device)
+            else:
+                mask_loss = torch.tensor(0.0, device=logits.device)
+                loss_mask = torch.tensor(0.0, device=logits.device)
+                loss_dice = torch.tensor(0.0, device=logits.device)
+                loss_SEG_class = torch.tensor(0.0, device=logits.device)
+                loss_class_name_class = torch.tensor(0.0, device=logits.device)
+                loss_region_class = torch.tensor(0.0, device=logits.device)
+            if SEG_embedding is not None:
+                consistency_loss, consistency_weight = self._compute_ref_consistency_loss(
+                    SEG_embedding, seg_info, dataset_type
+                )
+            else:
+                consistency_loss = torch.tensor(0.0, device=mask_loss.device)
+                consistency_weight = 0.0
             llm = torch.tensor(0.0, device=mask_loss.device)
             if labels is not None:
                 # loss = llm_loss + mask_loss
-                loss = mask_loss
+                loss = mask_loss + consistency_weight * consistency_loss
 
             return CausalOutputWithMask(
                 loss=loss,
@@ -1147,6 +1266,7 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
                 loss_class_name_class=loss_class_name_class.detach(),
                 loss_region_class=loss_region_class.detach(),
                 loss_llm=llm.detach(),
+                loss_consistency=consistency_loss.detach(),
             )
 
         if labels is not None and seg_query_mask is None:
@@ -1155,6 +1275,7 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
             loss_SEG_class = torch.tensor(0.0, device=llm_loss.device)
             loss_class_name_class = torch.tensor(0.0, device=llm_loss.device)
             loss_region_class = torch.tensor(0.0, device=llm_loss.device)
+            consistency_loss = torch.tensor(0.0, device=llm_loss.device)
             loss = llm_loss
         else:
             return CausalOutputWithMask(
@@ -1163,6 +1284,7 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
                 past_key_values=outputs.past_key_values,
                 hidden_states=outputs.hidden_states,
                 attentions=outputs.attentions,
+                loss_consistency=torch.tensor(0.0, device=logits.device),
             )
         return CausalOutputWithMask(
             loss=loss,
@@ -1176,6 +1298,7 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
             loss_class_name_class=loss_class_name_class.detach(),
             loss_region_class=loss_region_class.detach(),
             loss_llm=llm_loss.detach(),
+            loss_consistency=consistency_loss.detach(),
         )
 
     def mm_conv_prepare_inputs_labels_for_multimodal(
