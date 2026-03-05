@@ -177,7 +177,10 @@ datasets/coco/annotations/instances_val2017.json
 datasets/coco/annotations/panoptic_train2017.json
 datasets/coco/annotations/panoptic_val2017.json
 
-datasets/
+datasets/coco/*
+datasets/PSALM_data/*
+datasets/teeth_refcoco/*
+datasets/teeth_refcoco_multi_v2/*
 
 checkpoint/*
 logs/*
@@ -185,3 +188,6 @@ docs/
 vis/output/
 test/results
 results/
+
+3D-CBCT/checkpoint/*
+3D-CBCT/datasets/*
