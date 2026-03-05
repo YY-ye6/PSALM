@@ -1,0 +1,68 @@
+
+ * ▐▛███▜▌ *   Claude Code v2.0.67
+* ▝▜█████▛▘ *  Sonnet 4.5 · API Usage Billing
+ *  ▘▘ ▝▝  *   /data/liuziye/PSALM
+
+  /model to try Opus 4.5
+
+> datasets/build_TeethRefCOCO_Multi_from_refcoco.py 说明这个文件都干了什么 
+  ⎿  ⧉ Selected 1 lines from vis/interactive_visualize_multi.py in Cursor
+
+● I'll read the file to understand what it does.
+
+● Read(datasets/build_TeethRefCOCO_Multi_from_refcoco.py)
+  ⎿  Read 333 lines
+
+● 这个文件的作用是从单目标牙齿 RefCOCO 数据集构建多目标牙齿 RefCOCO 数据集。
+
+  核心功能
+
+  将原始的单颗牙齿标注数据（每个样本只包含一颗牙）转换为支持多颗牙齿查询的数据集，包括：
+
+  1. 多颗牙查询
+    - 生成多种文本描述格式：
+        - tooth12 and tooth13
+      - tooth 12 and tooth 13
+      - 12 and 13
+      - 完整英文描述（如 upper right first molar and upper left canine）
+      - 中文描述（如 tooth12和tooth13）
+  2. 分组查询
+    - 上牙/下牙：upper teeth、上牙、上颌牙齿
+    - 四象限：upper right teeth、右上牙、UR teeth
+    - 支持中英文混合
+
+  主要处理流程
+
+  读取单目标数据 → 按图像分组 → 生成多种组合 → 输出多目标数据集
+
+  具体步骤：
+  1. 从 datasets/teeth_refcoco/teeth_refcoco_{split}.json 读取单目标数据
+  2. 将同一张图像的所有牙齿样本聚合在一起
+  3. 为每张图像生成多种样本：
+    - 单目标样本（比例由 single_target_ratio 控制，默认 0.5）
+    - 双目标样本（比例由 dual_target_ratio 控制，默认 0.3）
+    - 多目标样本（3-4 颗牙，比例由 multi_target_ratio 控制，默认 0.2）
+    - 分组查询样本（如果启用 --include_group_queries）
+  4. 输出到 datasets/teeth_refcoco_multi/teeth_refcoco_multi_{split}.json
+
+  关键参数
+
+  - --max_targets_per_sample: 每个样本最多包含多少颗牙（默认 4）
+  - --single_target_ratio: 单目标样本占比（默认 0.5）
+  - --dual_target_ratio: 双目标样本占比（默认 0.3）
+  - --multi_target_ratio: 多目标样本占比（默认 0.2）
+  - --include_group_queries: 是否包含分组查询（上牙/下牙/四象限）
+  - --seed: 随机种子，确保可复现
+
+  使用示例
+
+  python datasets/build_TeethRefCOCO_Multi_from_refcoco.py \
+    --input_dir datasets/teeth_refcoco \
+    --output_dir datasets/teeth_refcoco_multi \
+    --seed 42 \
+    --include_group_queries
+
+  这个脚本是为了支持多实例 referring segmentation 任务，让模型能够同时分割多颗牙齿或按分组（上牙/下牙）进行分割。
+
+
+
