@@ -56,6 +56,8 @@ class DataArguments:
     eval_batch_size: int = 1
     dataloader_num_workers: int = 4
     seg_task: Optional[str] = field(default="instance")
+    refcoco_categories_json: Optional[str] = field(default=None)
+    allow_cached_coco: bool = False
 
 
 class StoppingCriteriaSub(StoppingCriteria):
@@ -125,8 +127,13 @@ def evaluation():
     thing_dataset_id_to_contiguous_id = {coco_id: cont_id for cont_id, coco_id in enumerate(coco_class_ids)}
     MetadataCatalog.get('instruction_dataset').set(thing_classes=eval_dataset.thing_classes if hasattr(eval_dataset,'thing_classes') else MetadataCatalog.get('coco_2017_train').thing_classes,
                                                    thing_dataset_id_to_contiguous_id=thing_dataset_id_to_contiguous_id)
-    evaluator = my_coco_evaluator('instruction_dataset', tasks=('segm',),
-                                  output_dir=data_args.output_dir, distributed=False)
+    evaluator = my_coco_evaluator(
+        'instruction_dataset',
+        tasks=('segm',),
+        output_dir=data_args.output_dir,
+        distributed=False,
+        allow_cached_coco=data_args.allow_cached_coco,
+    )
     evaluator.reset()
 
 

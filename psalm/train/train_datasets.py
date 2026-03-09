@@ -412,6 +412,8 @@ class COCO_interactive_dataset(COCO_panoptic_dataset):
             'microwave', 'oven', 'toaster', 'sink', 'refrigerator', 'book',
             'clock', 'vase', 'scissors', 'teddy bear', 'hair drier', 'toothbrush'
         ]
+        self.coco_class_ids = coco_class_ids
+        self.thing_classes = coco_class_name
         self.coco_id_to_cont_id = {coco_id: cont_id for cont_id, coco_id in enumerate(coco_class_ids)}
         self.coco_class_name = coco_class_name + ['background']
     
@@ -580,6 +582,8 @@ class COCO_instance_dataset(COCO_interactive_dataset):
                 'microwave', 'oven', 'toaster', 'sink', 'refrigerator', 'book',
                 'clock', 'vase', 'scissors', 'teddy bear', 'hair drier', 'toothbrush'
             ]
+        self.coco_class_ids = coco_class_ids
+        self.thing_classes = coco_class_name
         self.coco_id_to_cont_id = {coco_id: cont_id for cont_id, coco_id in enumerate(coco_class_ids)}
         self.coco_class_name = coco_class_name + ['background']
 
@@ -626,7 +630,7 @@ class COCO_instance_dataset(COCO_interactive_dataset):
         data_dict['image_id'] = data['new_img_id']
         data_dict['annotations'] = data['anns']
         for annotation in data_dict['annotations']:
-            annotation['bbox_mode'] = BoxMode.XYXY_ABS
+            annotation['bbox_mode'] = BoxMode.XYWH_ABS
             if annotation['category_id'] in self.coco_id_to_cont_id:
                 annotation['category_id'] = self.coco_id_to_cont_id[annotation['category_id']]
             elif annotation['category_id'] in self.coco_id_to_cont_id.values():
