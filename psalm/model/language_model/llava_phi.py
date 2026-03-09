@@ -1151,8 +1151,14 @@ class PSALM(PhiForCausalLM, LlavaMetaForCausalLM):
         else:
             class_name_embedding = None
 
-        if class_name_embedding is not None:
-            class_name_embedding = torch.gather(class_name_embedding,dim=1,index=random_idx.unsqueeze(-1).repeat(1, 1, class_name_embedding.shape[-1]))
+        # random_idx only exists for COCO_panoptic_dataset_random.
+        # For instance-style datasets, keep original class order.
+        if class_name_embedding is not None and random_idx is not None:
+            class_name_embedding = torch.gather(
+                class_name_embedding,
+                dim=1,
+                index=random_idx.unsqueeze(-1).repeat(1, 1, class_name_embedding.shape[-1]),
+            )
 
         if region_embedding_masks is not None:
             region_embedding_list = self.get_region_embedding(hidden_states, region_embedding_masks)

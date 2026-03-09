@@ -225,12 +225,21 @@ class COCOInstanceNewBaselineDatasetMapper:
                 for obj in dataset_dict.pop("annotations")
                 if obj.get("iscrowd", 0) == 0
             ]
-            if len(annos) ==0:
-                print('error')
+            if len(annos) == 0:
+                logging.warning(
+                    "No valid annotations after filtering iscrowd for file: %s",
+                    dataset_dict.get("file_name", "unknown"),
+                )
+                instances = utils.annotations_to_instances([], image_shape, mask_format=mask_format)
+                h, w = image_shape
+                # Keep a well-defined empty mask field for downstream training code.
+                instances.gt_masks = torch.zeros((0, h, w), dtype=torch.uint8)
+                dataset_dict["instances"] = instances
+                return dataset_dict
 
             filter_annos = []
 
-            if 'point_visual_prompt_mask' in annos[0]:
+            if annos and 'point_visual_prompt_mask' in annos[0]:
                 if region_mask_type is None:
                     region_mask_type = ['point_visual_prompt_mask', 'mask_visual_prompt_mask', 'box_visual_prompt_mask',
                                         'scribble_visual_prompt_mask']
@@ -256,7 +265,7 @@ class COCOInstanceNewBaselineDatasetMapper:
             # Current BitMask cannot handle empty objects
             # instances = utils.annotations_to_instances(annos, image_shape)
             instances = utils.annotations_to_instances(filter_annos, image_shape, mask_format=mask_format)
-            if 'lvis_category_id' in filter_annos[0]:
+            if filter_annos and 'lvis_category_id' in filter_annos[0]:
                 lvis_classes = [int(obj["lvis_category_id"]) for obj in annos]
                 lvis_classes = torch.tensor(lvis_classes, dtype=torch.int64)
                 instances.lvis_classes = lvis_classes
@@ -291,7 +300,7 @@ class COCOInstanceNewBaselineDatasetMapper:
                 )
                 instances.region_masks = region_masks
 
-            if 'vp_image' in dataset_dict:
+            if 'vp_image' in dataset_dict and len(vp_region_masks) > 0:
                 vp_region_masks = BitMasks(
                     torch.stack([torch.from_numpy(np.ascontiguousarray(x)) for x in vp_region_masks])
                 )

@@ -368,8 +368,28 @@ def make_unify_datamodule(tokenizer, data_args, training_args):
     datasets = []
 
     if data_ratio[0] > 0:
-        panoptic_coco_dataset = COCO_panoptic_dataset_random(json_path=data_args.panoptic_json_path, tokenizer=tokenizer,
-                                                                 data_args=data_args)  # COCO 全景分割（随机采样）
+        panoptic_path = data_args.panoptic_json_path
+        # 兼容两种格式：
+        # 1) COCO panoptic 根目录（含 annotations/panoptic_train2017.json） -> COCO_panoptic_dataset_random
+        # 2) 实例分割 json（如 teeth_instance/instance_train_psalm.json） -> COCO_instance_dataset
+        if os.path.isfile(panoptic_path) and panoptic_path.endswith(".json"):
+            panoptic_coco_dataset = COCO_instance_dataset(
+                json_path=panoptic_path,
+                tokenizer=tokenizer,
+                data_args=data_args,
+            )
+        elif os.path.isdir(panoptic_path):
+            panoptic_coco_dataset = COCO_panoptic_dataset_random(
+                json_path=panoptic_path,
+                tokenizer=tokenizer,
+                data_args=data_args,
+            )
+        else:
+            raise FileNotFoundError(
+                "Invalid panoptic_json_path. Expect a COCO panoptic root directory "
+                "(with annotations/panoptic_train2017.json) or an instance json file, "
+                f"got: {panoptic_path}"
+            )
         datasets.extend([panoptic_coco_dataset] * data_ratio[0])
 
     if data_ratio[1] > 0:
