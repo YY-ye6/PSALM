@@ -12,7 +12,7 @@ export CUDA_VISIBLE_DEVICES=4
 export PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128
 
 # 配置参数
-CHECKPOINT_PATH="checkpoint/PSALM_teeth_all_tasks_lr1e4_gpu4/checkpoint-6000"
+CHECKPOINT_PATH="checkpoint/PSALM_teeth_all_tasks_lr2e5_gpu5/checkpoint-14000"
 IMAGE_FOLDER="/data/liuziye/tooth_datasets/2D/teeth-x-ray/teeth_coco/test"
 JSON_PATH="datasets/teeth_instance/instance_test_psalm_nonempty.json"
 REFCOCO_CATEGORIES_JSON="/data/liuziye/tooth_datasets/2D/teeth-x-ray/teeth_coco/annotations/test.json"
