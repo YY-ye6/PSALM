@@ -182,6 +182,10 @@ datasets/PSALM_data/*
 datasets/teeth_refcoco/*
 datasets/teeth_refcoco_multi_v2/*
 
+datasets/teeth_instance/*
+datasets/teeth_interactive/*
+
+
 checkpoint/*
 logs/*
 docs/
